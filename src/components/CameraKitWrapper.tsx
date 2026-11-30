@@ -9,20 +9,22 @@ export const CameraKitWrapper = () => {
     const cameraKitRef = useRef<any>(null);
     const streamRef = useRef<MediaStream | null>(null);
     const sourceRef = useRef<any>(null);
+    const lastRenderSizeRef = useRef<{ width: number; height: number } | null>(null);
 
     const [error, setError] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [facingMode, setFacingMode] = useState<'user' | 'environment'>('environment');
     const [isSessionReady, setIsSessionReady] = useState(false);
+    const [isStreamReady, setIsStreamReady] = useState(false);
 
     const handleFlipCamera = () => {
         setFacingMode(prev => prev === 'user' ? 'environment' : 'user');
     };
 
-    const syncRenderSize = useCallback(async (source: any) => {
-        if (!source || !containerRef.current) return;
+    const computeRenderSize = useCallback(() => {
+        if (!containerRef.current) return null;
         const rect = containerRef.current.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return;
+        if (rect.width <= 0 || rect.height <= 0) return null;
 
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         let targetWidth = Math.round(rect.width * dpr);
@@ -39,12 +41,26 @@ export const CameraKitWrapper = () => {
         targetWidth = Math.max(2, targetWidth - (targetWidth % 2));
         targetHeight = Math.max(2, targetHeight - (targetHeight % 2));
 
+        return { width: targetWidth, height: targetHeight };
+    }, []);
+
+    const syncRenderSize = useCallback(async (source: any, force = false) => {
+        if (!source) return;
+        const size = computeRenderSize();
+        if (!size) return;
+
+        const prev = lastRenderSizeRef.current;
+        if (!force && prev && prev.width === size.width && prev.height === size.height) {
+            return;
+        }
+
         try {
-            await source.setRenderSize(targetWidth, targetHeight);
+            await source.setRenderSize(size.width, size.height);
+            lastRenderSizeRef.current = size;
         } catch (err) {
             console.warn('Failed to update render size:', err);
         }
-    }, []);
+    }, [computeRenderSize]);
 
     // Initialize CameraKit and Session
     useEffect(() => {
@@ -64,6 +80,12 @@ export const CameraKitWrapper = () => {
                 const cameraKit = await bootstrapCameraKit({ apiToken });
                 cameraKitRef.current = cameraKit;
                 if (!isMounted || !canvasRef.current) return;
+
+                const initialSize = computeRenderSize();
+                if (initialSize) {
+                    canvasRef.current.width = initialSize.width;
+                    canvasRef.current.height = initialSize.height;
+                }
 
                 session = await cameraKit.createSession({ liveRenderTarget: canvasRef.current });
                 sessionRef.current = session;
@@ -95,7 +117,7 @@ export const CameraKitWrapper = () => {
                 sessionRef.current.pause();
             }
         };
-    }, []);
+    }, [computeRenderSize]);
 
     // Camera Stream Effect
     useEffect(() => {
@@ -126,8 +148,17 @@ export const CameraKitWrapper = () => {
                 sourceRef.current = source;
 
                 await sessionRef.current.setSource(source);
-                await syncRenderSize(source);
+                await syncRenderSize(source, true);
                 await sessionRef.current.play();
+                await syncRenderSize(source, true);
+
+                await new Promise<void>(resolve =>
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+                );
+
+                if (isMounted) {
+                    setIsStreamReady(true);
+                }
             } catch (err: any) {
                 console.error('Camera Stream Error:', err);
                 if (isMounted) setError(err.message || 'Failed to start camera stream');
@@ -139,6 +170,7 @@ export const CameraKitWrapper = () => {
         return () => {
             isMounted = false;
             sourceRef.current = null;
+            lastRenderSizeRef.current = null;
             if (streamRef.current) {
                 streamRef.current.getTracks().forEach(track => track.stop());
             }
@@ -178,7 +210,7 @@ export const CameraKitWrapper = () => {
 
     // Lens Apply Effect
     useEffect(() => {
-        if (!isSessionReady || !cameraKitRef.current || !sessionRef.current) return;
+        if (!isSessionReady || !isStreamReady || !cameraKitRef.current || !sessionRef.current) return;
         let isMounted = true;
 
         const applyLens = async () => {
@@ -210,7 +242,7 @@ export const CameraKitWrapper = () => {
         return () => {
             isMounted = false;
         };
-    }, [isSessionReady]);
+    }, [isSessionReady, isStreamReady]);
 
     if (error) {
         return (
