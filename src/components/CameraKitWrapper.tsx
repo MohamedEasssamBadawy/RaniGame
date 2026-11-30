@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { bootstrapCameraKit, createMediaStreamSource, Transform2D } from '@snap/camera-kit';
 import { CAMERAKIT_CONFIG } from '../config/camerakit';
 
+const RENDER_WIDTH = 1080;
+const RENDER_HEIGHT = 1920;
+
 export const CameraKitWrapper = () => {
-    const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const sessionRef = useRef<any>(null);
     const cameraKitRef = useRef<any>(null);
     const streamRef = useRef<MediaStream | null>(null);
-    const sourceRef = useRef<any>(null);
-    const lastRenderSizeRef = useRef<{ width: number; height: number } | null>(null);
 
     const [error, setError] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
@@ -20,47 +20,6 @@ export const CameraKitWrapper = () => {
     const handleFlipCamera = () => {
         setFacingMode(prev => prev === 'user' ? 'environment' : 'user');
     };
-
-    const computeRenderSize = useCallback(() => {
-        if (!containerRef.current) return null;
-        const rect = containerRef.current.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return null;
-
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        let targetWidth = Math.round(rect.width * dpr);
-        let targetHeight = Math.round(rect.height * dpr);
-
-        const MAX_DIMENSION = 1920;
-        const maxSide = Math.max(targetWidth, targetHeight);
-        if (maxSide > MAX_DIMENSION) {
-            const scale = MAX_DIMENSION / maxSide;
-            targetWidth = Math.round(targetWidth * scale);
-            targetHeight = Math.round(targetHeight * scale);
-        }
-
-        targetWidth = Math.max(2, targetWidth - (targetWidth % 2));
-        targetHeight = Math.max(2, targetHeight - (targetHeight % 2));
-
-        return { width: targetWidth, height: targetHeight };
-    }, []);
-
-    const syncRenderSize = useCallback(async (source: any, force = false) => {
-        if (!source) return;
-        const size = computeRenderSize();
-        if (!size) return;
-
-        const prev = lastRenderSizeRef.current;
-        if (!force && prev && prev.width === size.width && prev.height === size.height) {
-            return;
-        }
-
-        try {
-            await source.setRenderSize(size.width, size.height);
-            lastRenderSizeRef.current = size;
-        } catch (err) {
-            console.warn('Failed to update render size:', err);
-        }
-    }, [computeRenderSize]);
 
     // Initialize CameraKit and Session
     useEffect(() => {
@@ -81,11 +40,8 @@ export const CameraKitWrapper = () => {
                 cameraKitRef.current = cameraKit;
                 if (!isMounted || !canvasRef.current) return;
 
-                const initialSize = computeRenderSize();
-                if (initialSize) {
-                    canvasRef.current.width = initialSize.width;
-                    canvasRef.current.height = initialSize.height;
-                }
+                canvasRef.current.width = RENDER_WIDTH;
+                canvasRef.current.height = RENDER_HEIGHT;
 
                 session = await cameraKit.createSession({ liveRenderTarget: canvasRef.current });
                 sessionRef.current = session;
@@ -117,7 +73,7 @@ export const CameraKitWrapper = () => {
                 sessionRef.current.pause();
             }
         };
-    }, [computeRenderSize]);
+    }, []);
 
     // Camera Stream Effect
     useEffect(() => {
@@ -145,12 +101,10 @@ export const CameraKitWrapper = () => {
                     transform: facingMode === 'user' ? Transform2D.MirrorX : undefined,
                     cameraType: facingMode
                 });
-                sourceRef.current = source;
 
                 await sessionRef.current.setSource(source);
-                await syncRenderSize(source, true);
                 await sessionRef.current.play();
-                await syncRenderSize(source, true);
+                await source.setRenderSize(RENDER_WIDTH, RENDER_HEIGHT);
 
                 await new Promise<void>(resolve =>
                     requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
@@ -169,44 +123,11 @@ export const CameraKitWrapper = () => {
 
         return () => {
             isMounted = false;
-            sourceRef.current = null;
-            lastRenderSizeRef.current = null;
             if (streamRef.current) {
                 streamRef.current.getTracks().forEach(track => track.stop());
             }
         };
-    }, [facingMode, isSessionReady, syncRenderSize]);
-
-    // Keep render buffer aligned with visible viewport (handles mobile browser toolbars & rotation)
-    useEffect(() => {
-        let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-
-        const handleResize = () => {
-            if (resizeTimer) clearTimeout(resizeTimer);
-            resizeTimer = setTimeout(() => {
-                if (sourceRef.current) {
-                    syncRenderSize(sourceRef.current);
-                }
-            }, 150);
-        };
-
-        const observer = typeof ResizeObserver !== 'undefined' && containerRef.current
-            ? new ResizeObserver(handleResize)
-            : null;
-        if (observer && containerRef.current) {
-            observer.observe(containerRef.current);
-        }
-
-        window.visualViewport?.addEventListener('resize', handleResize);
-        window.addEventListener('orientationchange', handleResize);
-
-        return () => {
-            if (resizeTimer) clearTimeout(resizeTimer);
-            observer?.disconnect();
-            window.visualViewport?.removeEventListener('resize', handleResize);
-            window.removeEventListener('orientationchange', handleResize);
-        };
-    }, [syncRenderSize]);
+    }, [facingMode, isSessionReady]);
 
     // Lens Apply Effect
     useEffect(() => {
@@ -259,14 +180,15 @@ export const CameraKitWrapper = () => {
     }
 
     return (
-        <div
-            ref={containerRef}
-            className="fixed inset-0 w-full h-[100dvh] bg-black overflow-hidden select-none touch-none"
-        >
+        <div className="fixed inset-0 w-full h-[100dvh] bg-black flex items-center justify-center overflow-hidden select-none touch-none">
             <canvas
                 ref={canvasRef}
                 id="CameraKit-AR-Canvas"
-                className="block w-full h-full touch-none"
+                className="block touch-none"
+                style={{
+                    width: 'min(100vw, calc(100dvh * 9 / 16))',
+                    height: 'min(100dvh, calc(100vw * 16 / 9))',
+                }}
             />
 
             {/* Loading Overlay */}
